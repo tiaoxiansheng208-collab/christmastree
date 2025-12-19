@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>AI 照片云 3D 互动圣诞树</title>
+    <style>
+        body { margin: 0; background: #010a01; overflow: hidden; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; }
+        
+        /* UI 层 */
+        #ui-layer { position: fixed; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 10; }
+        .panel { position: absolute; pointer-events: auto; background: rgba(0, 20, 0, 0.7); border: 1px solid #d4af37; color: #d4af37; padding: 20px; border-radius: 15px; backdrop-filter: blur(10px); }
+        
+        /* 左侧：控制与上传 */
+        .left-panel { top: 20px; left: 20px; width: 220px; }
+        .upload-btn { background: #b22222; color: white; border: none; padding: 10px; width: 100%; border-radius: 5px; cursor: pointer; font-weight: bold; margin-bottom: 10px; }
+        
+        /* 底部：手势预览 */
+        #video-preview { position: fixed; bottom: 20px; right: 20px; width: 160px; height: 120px; border: 2px solid #d4af37; border-radius: 10px; overflow: hidden; transform: scaleX(-1); }
+        #webcam { width: 100%; height: 100%; object-fit: cover; }
+        
+        /* 状态提示 */
+        #status-bar { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); color: #fff; background: rgba(178, 34, 34, 0.8); padding: 8px 20px; border-radius: 30px; font-size: 0.9rem; }
+
+        /* 截图预览 */
+        #screenshot-btn { background: #d4af37; color: #000; border: none; padding: 10px; width: 100%; border-radius: 5px; cursor: pointer; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div class="panel left-panel">
+            <h3 style="margin-top:0;">🎄 照片云控制台</h3>
+            <p style="font-size:0.8rem; color:#eee;">1. 上传你的照片<br>2. 允许摄像头权限<br>3. 用手势控制树的形态</p>
+            <input type="file" id="photo-input" multiple accept="image/*" style="display:none;">
+            <button class="upload-btn" onclick="document.getElementById('photo-input').click()">📁 上传照片 (可多选)</button>
+            <button id="screenshot-btn" onclick="takeScreenshot()">📸 生成分享海报</button>
+        </div>
+        
+        <div id="status-bar">正在初始化电影感 3D 场景...</div>
+    </div>
+
+    <div id="video-preview">
+        <video id="webcam" autoplay playsinline></video>
+    </div>
+
+    <!-- 引入核心库 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+        let scene, camera, renderer, composer, particles, photoMeshes = [];
+        const particleCount = 3000;
+        let currentState = 'tree'; // tree, scatter, focus
+        let focusedPhotoIndex = 0;
+
+        // --- 1. 初始化 3D 场景与辉光特效 ---
+        function initScene() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x010a01, 0.1);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 8;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            // 辉光后期处理 (Unreal Bloom)
+            const renderScene = new THREE.RenderPass(scene, camera);
+            const bloomPass = new THREE.UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass.threshold = 0.2;
+            bloomPass.strength = 1.2;
+            bloomPass.radius = 0.5;
+
+            composer = new THREE.EffectComposer(renderer);
+            composer.addPass(renderScene);
+            composer.addPass(bloomPass);
+
+            // 创建基础粒子树
+            createParticleTree();
+        }
+
+        function createParticleTree() {
+            const geo = new THREE.BufferGeometry();
+            const pos = [];
+            const colors = [];
+            const colorPalette = [new THREE.Color(0x2d5a27), new THREE.Color(0xd4af37), new THREE.Color(0xb22222)];
+
+            for (let i = 0; i < particleCount; i++) {
+                // 树形坐标
+                const h = Math.random() * 6 - 3;
+                const r = ((3 - h) / 6) * 1.5 * Math.random();
+                const a = Math.random() * Math.PI * 2;
+                pos.push(Math.cos(a) * r, h, Math.sin(a) * r);
+                
+                const c = colorPalette[Math.floor(Math.random() * colorPalette.length)];
+                colors.push(c.r, c.g, c.b);
+            }
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+            geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+            const mat = new THREE.PointsMaterial({ size: 0.04, vertexColors: true, blending: THREE.AdditiveBlending });
+            particles = new THREE.Points(geo, mat);
+            scene.add(particles);
+        }
+
+        // --- 2. 照片上传与粒子化 ---
+        document.getElementById('photo-input').addEventListener('change', function(e) {
+            const files = e.target.files;
+            for (let i = 0; i < files.length; i++) {
+                const url = URL.createObjectURL(files[i]);
+                const tex = new THREE.TextureLoader().load(url);
+                const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, transparent: true });
+                const geom = new THREE.PlaneGeometry(0.8, 0.8);
+                const mesh = new THREE.Mesh(geom, mat);
+                
+                // 给照片初始位置
+                mesh.position.set((Math.random()-0.5)*10, (Math.random()-0.5)*10, (Math.random()-0.5)*10);
+                scene.add(mesh);
+                photoMeshes.push(mesh);
+            }
+            document.getElementById('status-bar').innerText = `已成功加载 ${photoMeshes.length} 张照片`;
+        });
+
+        // --- 3. 手势识别与逻辑控制 ---
+        const hands = new Hands({ locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}` });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        hands.onResults(results => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const marks = results.multiHandLandmarks[0];
+                const thumb = marks[4];
+                const index = marks[8];
+                const dist = Math.sqrt((thumb.x-index.x)**2 + (thumb.y-index.y)**2);
+
+                // 捏合：Focus
+                if (dist < 0.05) {
+                    currentState = 'focus';
+                } else {
+                    // 展开手掌：Scatter (判断手指高度，此处简化)
+                    if (marks[12].y < marks[9].y) {
+                        currentState = 'scatter';
+                        particles.rotation.y += 0.01;
+                    } else {
+                        currentState = 'tree';
+                    }
+                }
+                document.getElementById('status-bar').innerText = `当前模式: ${currentState.toUpperCase()}`;
+            }
+        });
+
+        const videoElement = document.getElementById('webcam');
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({ image: videoElement }); },
+            width: 640, height: 480
+        });
+        cameraUtils.start();
+
+        // --- 4. 动画核心渲染 ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // 照片与粒子位置更新逻辑
+            photoMeshes.forEach((mesh, idx) => {
+                let targetPos = new THREE.Vector3();
+                if (currentState === 'tree') {
+                    const angle = (idx / photoMeshes.length) * Math.PI * 2;
+                    targetPos.set(Math.cos(angle)*1.2, (idx/photoMeshes.length)*4-2, Math.sin(angle)*1.2);
+                    mesh.scale.set(1, 1, 1);
+                } else if (currentState === 'scatter') {
+                    const time = Date.now() * 0.001;
+                    targetPos.set(
+                        Math.sin(time + idx) * 3,
+                        Math.cos(time * 0.8 + idx) * 3,
+                        Math.sin(time * 0.5 + idx) * 3
+                    );
+                    mesh.lookAt(camera.position);
+                } else if (currentState === 'focus') {
+                    // 放大第一张照片（可以循环切换）
+                    if (idx === focusedPhotoIndex) {
+                        targetPos.set(0, 0, 5);
+                        mesh.scale.set(2, 2, 2);
+                        mesh.lookAt(camera.position);
+                    } else {
+                        targetPos.set((idx-focusedPhotoIndex)*2, -3, 0);
+                    }
+                }
+                mesh.position.lerp(targetPos, 0.05);
+            });
+
+            composer.render();
+        }
+
+        // --- 5. 截图分享功能 ---
+        function takeScreenshot() {
+            renderer.render(scene, camera);
+            const dataURL = renderer.domElement.toDataURL('image/png');
+            const link = document.createElement('a');
+            link.download = '我的圣诞照片云.png';
+            link.href = dataURL;
+            link.click();
+            alert("海报已生成并下载！快去分享给朋友吧~");
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        initScene();
+        animate();
+    </script>
+</body>
+</html>
